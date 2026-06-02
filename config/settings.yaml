@@ -1,0 +1,199 @@
+api:
+  # Primary data source: MISO market reports archive
+  base_url: "https://docs.misoenergy.org/marketreports"
+  # DataBroker API (secondary / real-time queries)
+  databroker_url: "https://api.misoenergy.org/MISORTWDDataBroker/DataBrokerServices.asmx"
+  rate_limit_seconds: 1.0
+  max_retries: 5
+  timeout_seconds: 60
+  # Print raw responses on first fetch (set false after schema is confirmed)
+  print_raw_on_first_fetch: true
+
+database:
+  path: "data/storage/surveillance.duckdb"
+
+paths:
+  raw_cache: "data/raw"
+  reports: "reports"
+  logs: "logs"
+
+# ─── Node list ────────────────────────────────────────────────────────────────
+# Mix of hub aggregates, known congested nodes, and seam-adjacent nodes.
+# Run `python cli.py backfill --nodes <ID>` to add nodes individually.
+# Verify current node IDs against MISO's published PNode list before backfill.
+node_list:
+  # MISO Load Zone Hubs
+  - "ILLINOIS.HUB"
+  - "MICHIGAN.HUB"
+  - "MINNESOTA.HUB"
+  - "INDIANA.HUB"
+  - "ARKANSAS.HUB"
+  - "LOUISIANA.HUB"
+  - "MISSISSIPPI.HUB"
+  # Known congested nodes near PJM seam
+  - "ALTW.345KV"
+  - "AECI.HUB"
+  - "CINERGY.HUB"
+  # ATC (American Transmission) area
+  - "ATC.NORTH.HUB"
+  - "ATC.SOUTH.HUB"
+  # ITC (International Transmission) area
+  - "ITC.MICHIGAN.HUB"
+  # MISO South nodes
+  - "ENTERGY.HUB"
+  - "SOCO.HUB"
+  # Additional congested nodes
+  - "DECO.HUB"
+  - "CONSUMERS.HUB"
+  - "NIPS.HUB"
+  - "WEPCO.HUB"
+  - "NSP.HUB"
+  # Generation nodes with known historical congestion
+  - "AMIL.HUB"
+  - "SIPC.HUB"
+  - "CLEC.HUB"
+  - "EDE.HUB"
+  - "VVPA.HUB"
+
+# ─── Seam nodes (MISO/PJM interface) ──────────────────────────────────────────
+# Apply elevated alert thresholds here. M2M redispatch from PJM can cause
+# RT deviation that is NOT a MISO model error. Do not alert on these without
+# verifying constraint correlation points to a non-M2M flowgate.
+seam_nodes:
+  - "CINERGY.HUB"
+  - "ALTW.345KV"
+  - "AECI.HUB"
+  # Add ATSI, EKPC, AEP interface nodes as they are identified
+  # These are approximate — verify against MISO's current M2M settlement list
+
+# Elevated thresholds applied to seam nodes
+seam_alert_threshold_multiplier: 1.25  # multiply sign_rate/p_value thresholds
+
+# ─── Alert tier thresholds ────────────────────────────────────────────────────
+# All conditions must be met simultaneously for a node to reach a tier.
+# Override here without touching code.
+alert_thresholds:
+  watch:
+    sign_rate: 0.60
+    p_value: 0.10
+    n_obs: 30
+  flag:
+    sign_rate: 0.65
+    p_value: 0.05
+    n_obs: 60
+  alert:
+    sign_rate: 0.70
+    p_value: 0.01
+    n_obs: 90
+    mean_spread_abs: 10.0
+  critical:
+    # Must meet ALERT + all of the following
+    consistency_score: 0.75
+    constraint_correlation: 0.40
+    adjacent_flagged_nodes: 3
+
+# ─── Filters ──────────────────────────────────────────────────────────────────
+scarcity_filter_threshold: 500.0   # RT > $500 → quarantine, not a model error
+rolling_windows: [30, 60, 90]      # days for rolling metrics
+
+# ─── Statistical minimums ─────────────────────────────────────────────────────
+min_obs:
+  sign_rate: 20       # minimum n before computing sign rate
+  wilcoxon: 30        # minimum n for Wilcoxon signed-rank test
+  consistency: 8      # minimum weeks for consistency score (trailing 12 used)
+
+# ─── Stratification ───────────────────────────────────────────────────────────
+peak_hours: [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]
+# NERC holidays — update annually
+nerc_holidays:
+  - "2023-01-02"
+  - "2023-05-29"
+  - "2023-07-04"
+  - "2023-09-04"
+  - "2023-11-23"
+  - "2023-12-25"
+  - "2024-01-01"
+  - "2024-05-27"
+  - "2024-07-04"
+  - "2024-09-02"
+  - "2024-11-28"
+  - "2024-12-25"
+  - "2025-01-01"
+  - "2025-05-26"
+  - "2025-07-04"
+  - "2025-09-01"
+  - "2025-11-27"
+  - "2025-12-25"
+  - "2026-01-01"
+  - "2026-05-25"
+  - "2026-07-03"
+  - "2026-09-07"
+  - "2026-11-26"
+  - "2026-12-25"
+
+# ─── M2M flowgates ────────────────────────────────────────────────────────────
+# Market-to-Market flowgates between MISO and PJM.
+# Constraint correlations pointing to these should be flagged as M2M-related
+# (not a MISO-only model error).
+m2m_flowgates:
+  - "ROCKPORT"
+  - "INDIANA_MICHIGAN"
+  - "MICHIGAN_PJM_INTERFACE"
+  - "OHIO_MISO_PJM"
+  # Update from: https://www.misoenergy.org/markets-and-operations/settlements/market-to-market/
+
+# ─── Adjacency list (fallback when constraint module is stubbed) ───────────────
+# Used by cluster detection in tiers.py when real topology data is unavailable.
+# Each node lists its electrical neighbors (within ~2 hops in MISO network model).
+# Update from MISO network model publications on OASIS.
+adjacency_list:
+  "ALTW.345KV":
+    - "CINERGY.HUB"
+    - "AECI.HUB"
+    - "ILLINOIS.HUB"
+  "CINERGY.HUB":
+    - "ALTW.345KV"
+    - "INDIANA.HUB"
+    - "MICHIGAN.HUB"
+  "ILLINOIS.HUB":
+    - "ALTW.345KV"
+    - "INDIANA.HUB"
+    - "AMIL.HUB"
+  "INDIANA.HUB":
+    - "CINERGY.HUB"
+    - "ILLINOIS.HUB"
+    - "MICHIGAN.HUB"
+    - "NIPS.HUB"
+  "MICHIGAN.HUB":
+    - "INDIANA.HUB"
+    - "CINERGY.HUB"
+    - "DECO.HUB"
+    - "CONSUMERS.HUB"
+    - "ITC.MICHIGAN.HUB"
+  "MINNESOTA.HUB":
+    - "NSP.HUB"
+    - "WEPCO.HUB"
+    - "ATC.NORTH.HUB"
+  "AECI.HUB":
+    - "ALTW.345KV"
+    - "AMIL.HUB"
+    - "ARKANSAS.HUB"
+  "ARKANSAS.HUB":
+    - "AECI.HUB"
+    - "ENTERGY.HUB"
+    - "SIPC.HUB"
+  "ENTERGY.HUB":
+    - "ARKANSAS.HUB"
+    - "LOUISIANA.HUB"
+    - "MISSISSIPPI.HUB"
+    - "SOCO.HUB"
+
+# ─── Constraint module ────────────────────────────────────────────────────────
+# Set stub_constraints: true if MISO's constraint publication format is unreliable.
+# When stubbed, constraint_binding is derived from adjacency_list instead.
+constraints:
+  stub_constraints: true  # flip to false once real data pipeline is validated
+  # MISO RT binding constraints report (OASIS)
+  # Current report name: RT_BC_TOTALS (verify at misoenergy.org)
+  report_name: "RT_BC_TOTALS"
+  url_pattern: "{base_url}/{date}_rt_bc_FINAL.zip"
